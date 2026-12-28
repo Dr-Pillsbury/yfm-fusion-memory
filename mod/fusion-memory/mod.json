@@ -1,0 +1,11 @@
+{
+    "id": "fusion-memory",
+    "name": "Fusion Memory",
+    "version": "1.0.0",
+    "author": "Fusion Memory contributors",
+    "description": "Remembers the card combinations you have tried. Raise a combination again and a green check (it worked) or a red X (it did not) shows on the card, opposite its number. Kept per save; follows whatever fusion mods are on.",
+    "min_api": 4,
+    "library": "fusion-memory",
+    "enabled": true,
+    "replay_data": false
+}
