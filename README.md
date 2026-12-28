@@ -50,8 +50,10 @@ the combination again. A check stays even then.
 
 ## Install
 
-Copy the `mod/fusion-memory` folder into the game's `mods` folder and start the
-game. It is on by default and can be turned off in the Mods menu.
+Download `fusion-memory-<version>.zip` from the
+[latest release](https://github.com/Dr-Pillsbury/yfm-fusion-memory/releases/latest),
+unzip it into the game's `mods` folder (so that there is a
+`mods/fusion-memory/mod.json`) and start the game. It is on by default and can be turned off in the Mods menu.
 
 Made with, and tested on, v0.3.1-preview.4 for Windows. Objects for 64-bit
 Windows and Android are included but have not been run.
