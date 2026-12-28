@@ -59,28 +59,39 @@ def lower_all(game: Game, slots: list[int]) -> None:
         game.press("down", hold=4, after=16)
 
 
-def marks(game: Game, name: str) -> list[str]:
-    """What stands on the right of each hand card, read off the picture."""
+COLORS = {"check": (48, 224, 72), "cross": (240, 48, 40), "dim check": (27, 126, 40), "dim cross": (135, 27, 22)}
+
+
+def look(game: Game, name: str, boxes: list[tuple[int, int, int, int]]) -> list[str]:
+    """The mark in each box (x0, x1, y0, y1 in the game's 320x240), off the picture."""
     from png import read_png
     width, height, pixels = read_png(game.shot(name + ".png"))
     scale = height / 240
     left = (width - 320 * scale) / 2
     found = []
-    for slot in range(5):
-        x0, x1 = (int(left + (slot * 60 + 14 + dx) * scale) for dx in (29, 49))
-        y0, y1 = int(140 * scale), int(215 * scale)
-        count = {"check": 0, "cross": 0}
-        for y in range(y0, y1):
-            for x in range(x0, x1):
-                r, g, b = pixels[y][3 * x:3 * x + 3]
-                if abs(r - 48) < 9 and abs(g - 224) < 9 and abs(b - 72) < 9:
-                    count["check"] += 1
-                if abs(r - 240) < 9 and abs(g - 48) < 9 and abs(b - 40) < 9:
-                    count["cross"] += 1
+    for x0, x1, y0, y1 in boxes:
+        count = dict.fromkeys(COLORS, 0)
+        for y in range(int(y0 * scale), int(y1 * scale)):
+            for x in range(int(left + x0 * scale), int(left + x1 * scale)):
+                dot = pixels[y][3 * x:3 * x + 3]
+                for kind, color in COLORS.items():
+                    count[kind] += all(abs(a - b) < 9 for a, b in zip(dot, color))
         best = max(count, key=count.get)
         found.append(best if count[best] >= 6 * scale * scale else "")
     return found
 
+
+HAND_BOXES = [(slot * 60 + 47, slot * 60 + 59, 140, 160) for slot in range(5)]
+
+
+def marks(game: Game, name: str) -> list[str]:
+    """The top right corner of each hand card."""
+    return look(game, name, HAND_BOXES)
+
+
+def zone_marks(game: Game, name: str) -> list[str]:
+    """While a zone is chosen: the first zone's card, then the hand's."""
+    return look(game, name, [(42, 58, 54, 72)] + HAND_BOXES)
 
 def expect(what: str, got, want) -> None:
     print(f"{'ok  ' if got == want else 'FAIL'} {what}: {got}" + ("" if got == want else f", wanted {want}"), flush=True)

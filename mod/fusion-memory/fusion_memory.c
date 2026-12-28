@@ -20,6 +20,8 @@
 #include "game/display_object_work_slots.h"
 #include "game/duel_card.h"
 #include "game/duel_card_layout.h"
+#include "game/duel_effect_states.h"
+#include "game/duel_grid.h"
 #include "game/duel_scene.h"
 #include "game/ordering_tables.h"
 #include "pc/mods/modapi.h"
@@ -30,11 +32,13 @@ extern unsigned short gDuel_awPlayerDeck[]; /* the running save */
 int Cards_Valid(int id);
 int Cards_Type(int id);
 const char *Cards_Identity(int id);
+int Cards_NameUtf8(int id, char *out, size_t size);
 int CardRules_Fusion(int a, int b);
 int CardRules_Equip(int a, int b);
 int Hooks_IsHooked(const void *function);
 unsigned SaveSlots_Token(int slot);
 
+#define NEEDS_API 30 /* draw_text_px */
 #define SAVE_DUELIST_CODE 0x334
 #define SAVE_SLOTS 10
 #define MODE_MASK 31
@@ -151,84 +155,196 @@ static u8 shade(int color, int light)
     return (u8)(value > 255 ? 255 : value);
 }
 
-static void draw_shape(const DisplayObject *marker, int x, int y, const Shape *shape, int r, int g, int b)
+static void draw_shape(int x, int y, int depth, const Shape *shape, int r, int g, int b)
 {
     FlatQuad quad;
     int i, corner;
     for (i = 0; i < 2; i++) {
         quad.tag = 0;
         quad.code = 0x28;
-        quad.r = shade(r, marker->rgb.c.r);
-        quad.g = shade(g, marker->rgb.c.g);
-        quad.b = shade(b, marker->rgb.c.b);
+        quad.r = (u8)r;
+        quad.g = (u8)g;
+        quad.b = (u8)b;
         for (corner = 0; corner < 4; corner++) {
             quad.xy[corner * 2] = (s16)(x + shape[i].xy[corner * 2]);
             quad.xy[corner * 2 + 1] = (s16)(y + shape[i].xy[corner * 2 + 1]);
         }
-        GsSortPoly(&quad, gGraphics_apOrderingTables[marker->ot_index], marker->ot_depth);
+        GsSortPoly(&quad, gGraphics_apOrderingTables[1], (u16)depth);
     }
 }
 
-/* The badge is 14x8, at (1, 3) from the marker; this is its mirror image on
- * a card 47 wide, centered. */
+/* From the card's top left corner, where the number is too. The number's
+ * badge is 14x8 at (1, 3); this is its mirror image on a card 47 wide,
+ * centered. */
 #define MARK_X 35
 #define MARK_Y 3
+#define CARD_MIDDLE 23
+#define LIGHT_FULL 128
+#define LIGHT_HINT 72
 
-/* Beside the number, in its layer and depth. What is sorted last at a depth
- * is drawn first, so the outline comes after the color. */
-static void draw_mark(const DisplayObject *marker, int worked)
+/* `mark` is 1 for a check, -1 for a cross, 0 for none. What is sorted last at
+ * a depth is drawn first, so the outline comes after the color. */
+static void draw_mark(int card_x, int card_y, int depth, int mark, int light)
 {
-    int x = marker->xy.s.x + MARK_X, y = marker->xy.s.y + MARK_Y;
-    if ((marker->flags & DISPLAY_OBJECT_RENDERABLE_MASK) != DISPLAY_OBJECT_RENDERABLE_MASK) return;
-    if (worked) draw_shape(marker, x, y, check_fill, 48, 224, 72);
-    else draw_shape(marker, x, y, cross_fill, 240, 48, 40);
-    draw_shape(marker, x, y, worked ? check_edge : cross_edge, 8, 8, 16);
+    int x = card_x + MARK_X, y = card_y + MARK_Y;
+    if (!mark) return;
+    if (mark > 0) draw_shape(x, y, depth, check_fill, shade(48, light), shade(224, light), shade(72, light));
+    else draw_shape(x, y, depth, cross_fill, shade(240, light), shade(48, light), shade(40, light));
+    draw_shape(x, y, depth, mark > 0 ? check_edge : cross_edge, 8, 8, 16);
 }
 
-/* The raised cards in order: each after the first is marked with what putting
- * it on the ones before it gave. Past a step the player has not tried, what
- * the next card would go onto is not known either, so the marks end there. */
+/* What is on the screen to be judged, and the judgment. A card already in the
+ * zone goes first and the raised cards onto it, in turn: the zone's mark is
+ * the first raised card's, and each later card has its own. */
+typedef struct { int field, count, raised[HAND_SIZE], others[HAND_SIZE]; } Question;
+static struct {
+    Question asked;
+    int age;
+    int zone, marks[HAND_SIZE], hints[HAND_SIZE]; /* marks by order, hints by hand slot */
+    int result; /* the card it all makes, when every step is known and the last one worked */
+} plan;
+
+/* What is remembered of putting `second` on `first`, or else of the other way
+ * round: the game does not care which was first, only what is left does. */
+static int judge(int first, int second, int *left)
+{
+    unsigned a = Memory_Card(first, 0), b = Memory_Card(second, 0);
+    const Record *record;
+    if (!a || !b) return 0;
+    record = Memory_Find(a, b, rule_for(first, second, 0));
+    if (!record) record = Memory_Find(b, a, rule_for(second, first, 0));
+    if (!record) return 0;
+    *left = left_over(first, second, record->outcome);
+    return record->outcome != OUTCOME_NONE ? 1 : -1;
+}
+
+/* Past a step the player has not tried, what the next card would go onto is
+ * not known either, so the marks end there. */
+static void answer(const Question *question)
+{
+    int i, mark = 0, current, left;
+    if (!__builtin_memcmp(question, &plan.asked, sizeof(*question)) && ++plan.age < 30)
+        return; /* asked again now and then: a mod may be turned on meanwhile */
+    __builtin_memset(&plan, 0, sizeof(plan));
+    plan.asked = *question;
+    i = question->field ? 0 : 1;
+    current = question->field ? question->field : question->raised[0];
+    for (; i < question->count; i++) {
+        mark = current ? judge(current, question->raised[i], &current) : 0;
+        if (!mark) return;
+        if (i) plan.marks[i] = mark;
+        else plan.zone = mark;
+    }
+    if (mark > 0) plan.result = current;
+    for (i = 0; i < HAND_SIZE; i++)
+        if (question->others[i] && current) plan.hints[i] = judge(current, question->others[i], &left);
+}
+
+/* The name of a result, for the overlay: in the game's 320x240, centered on x. */
+static struct { char text[256]; int x, y; } label;
+
+static void name_result(int x, int y)
+{
+    if (!plan.result || !host->setting(host, "show_result", 0) || gDuel_bEffectState || gDuel_bQuitDialogState) return;
+    if (!Cards_NameUtf8(plan.result, label.text, sizeof(label.text))) label.text[0] = 0;
+    label.x = x;
+    label.y = y;
+}
+
+#define HAND_STEP_CHOOSE 1
+#define HAND_STEP_ZONE 4
+#define HAND_STEP_LEAVE 6
+#define HAND_STEP_CAMERA 0x40
+
+static int visible(const DisplayObject *object)
+{
+    return (object->flags & DISPLAY_OBJECT_RENDERABLE_MASK) == DISPLAY_OBJECT_RENDERABLE_MASK;
+}
+
 static void draw_marks(void)
 {
-    static struct { int cards[HAND_SIZE], count; } drawn;
-    static signed char marks[HAND_SIZE];
-    static int age;
-    const DisplayObject *markers[HAND_SIZE] = {0};
-    int cards[HAND_SIZE] = {0}, slot, count = 0, i, current, same;
-    if (phase() < PHASE_HAND || phase() > PHASE_PLACEMENT) return;
+    const DuelSelectionRecord *hand = &gDuel_abSelectionSides[0].records[0], *zone = &gDuel_abSelectionSides[0].records[2];
+    const DisplayObject *markers[HAND_SIZE] = {0}, *last;
+    const DuelCardRecord *under = 0;
+    Question question;
+    int slot, i, step = gDuel_bSceneSubStep & 15, choosing_zone, hints;
+    if (phase() != PHASE_HAND) return;
+    __builtin_memset(&question, 0, sizeof(question));
+    hints = step == HAND_STEP_CHOOSE && host->setting(host, "show_hints", 0);
     for (slot = 0; slot < HAND_SIZE; slot++) {
-        const DuelHandSlot *hand = &gDuelHand_aSlots[slot];
-        int order = hand->selection_order;
-        if (!hand->order_marker || order < 1 || order > HAND_SIZE) continue;
-        cards[order - 1] = card_of(hand->object);
-        markers[order - 1] = hand->order_marker;
-        count++;
+        const DuelHandSlot *held = &gDuelHand_aSlots[slot];
+        int order = held->selection_order;
+        if (held->object && !held->order_marker && hints) question.others[slot] = card_of(held->object);
+        if (!held->order_marker || order < 1 || order > HAND_SIZE) continue;
+        question.raised[order - 1] = card_of(held->object);
+        markers[order - 1] = held->order_marker;
+        question.count++;
     }
-    for (i = 0; i < count; i++) if (!cards[i] || !markers[i]) return;
-    if (count < 2) {
-        drawn.count = 0;
-        return;
+    for (i = 0; i < question.count; i++) if (!question.raised[i] || !markers[i]) return;
+
+    choosing_zone = step == HAND_STEP_ZONE && (gDuel_bSceneSubStep & DUEL_SCENE_SUBSTEP_STARTED) &&
+                    !(gDuel_bSceneSubStep & HAND_STEP_CAMERA);
+    last = question.count ? markers[question.count - 1] : 0;
+    if (choosing_zone && !question.count) { /* one card played, not raised */
+        slot = (signed char)hand->hand_cursor_slot;
+        last = slot >= 0 && slot < HAND_SIZE ? gDuelHand_aSlots[slot].object : 0;
+        question.raised[0] = card_of(last);
+        question.count = question.raised[0] != 0;
     }
-    same = count == drawn.count && ++age < 30; /* asked again now and then: a mod may be turned on meanwhile */
-    for (i = 0; i < count; i++) same = same && cards[i] == drawn.cards[i];
-    if (!same) {
-        age = 0;
-        drawn.count = count;
-        for (i = 0; i < HAND_SIZE; i++) {
-            drawn.cards[i] = cards[i];
-            marks[i] = 0;
-        }
-        for (i = 1, current = cards[0]; i < count && current; i++) {
-            const Record *record = Memory_Find(Memory_Card(current, 0), Memory_Card(cards[i], 0),
-                                               rule_for(current, cards[i], 0));
-            if (!record) break;
-            marks[i] = record->outcome != OUTCOME_NONE ? 1 : -1;
-            current = left_over(current, cards[i], record->outcome);
-        }
+    if (!question.count) return;
+    if (choosing_zone && zone->row >= 0 && zone->row < 4 && zone->col >= 0 && zone->col < DUEL_FIELD_ROW_SIZE) {
+        under = &gDuel_aCardRecords[gDuel_abFieldGridCardRecordIndices.flat[zone->row * DUEL_FIELD_ROW_SIZE + zone->col]];
+        if (!(under->status.f.flags & DUEL_CARD_FLAG_OCCUPIED) || !Cards_Valid(under->card_id)) under = 0;
+        if (under) question.field = under->card_id;
     }
-    for (i = 1; i < count; i++) if (marks[i]) draw_mark(markers[i], marks[i] > 0);
+    /* The zone is chosen and the hand is leaving: as it was. */
+    if (step == HAND_STEP_LEAVE) question.field = plan.asked.field;
+
+    answer(&question);
+    for (i = 1; i < question.count; i++)
+        if (visible(markers[i]))
+            draw_mark(markers[i]->xy.s.x, markers[i]->xy.s.y, markers[i]->ot_depth, plan.marks[i], LIGHT_FULL);
+    for (slot = 0; slot < HAND_SIZE; slot++) {
+        const DisplayObject *object = gDuelHand_aSlots[slot].object;
+        if (question.others[slot] && visible(object))
+            draw_mark(object->xy.s.x, object->xy.s.y, object->ot_depth - 1, plan.hints[slot], LIGHT_HINT);
+    }
+    if (under) {
+        draw_mark(under->screen_x, under->screen_y, last->ot_depth, plan.zone, LIGHT_FULL);
+        name_result(under->screen_x + CARD_MIDDLE, under->screen_y - 7);
+    } else if (step == HAND_STEP_CHOOSE) {
+        name_result(last->xy.s.x + CARD_MIDDLE, last->xy.s.y - 7);
+    } else if (choosing_zone) {
+        name_result(last->xy.s.x + CARD_MIDDLE, 130); /* in the empty zone's empty name box */
+    }
 }
 
+static void overlay(void)
+{
+    int x, y, w, h, game_width, px, width, left, middle, pad;
+    if (!label.text[0]) return;
+    host->overlay_picture(host, &x, &y, &w, &h, &game_width);
+    if (w <= 0 || h <= 0 || game_width <= 0) return;
+    px = h / 36 < 9 ? 9 : h / 36;
+    pad = px / 2;
+    width = host->text_width_px(host, label.text, px);
+    left = x + w / 2 + (label.x - 160) * w / game_width - width / 2;
+    middle = y + label.y * h / 240;
+    if (left + width + pad > x + w) left = x + w - width - pad;
+    if (left < x + pad) left = x + pad;
+    host->fill(host, left - pad, middle - px * 3 / 4, width + 2 * pad, px * 3 / 2, 0x0B0F18, 170);
+    host->draw_text_px(host, left, middle, label.text, 0xF2F6F8, px, 255);
+}
+
+static unsigned overlay_signature(void)
+{
+    unsigned hash = 2166136261u;
+    const char *text = label.text;
+    if (!*text) return 0;
+    while (*text) hash = (hash ^ (unsigned char)*text++) * 16777619u;
+    hash = (hash ^ (unsigned)label.x) * 16777619u;
+    return ((hash ^ (unsigned)label.y) * 16777619u) | 1;
+}
 /* ---- saves ---------------------------------------------------------------- */
 
 static int32_t playthrough(void)
@@ -319,6 +435,7 @@ static void slot_loaded(MemoriesModEvent *event)
 static void frame(void)
 {
     int32_t code = playthrough();
+    label.text[0] = 0;
     /* NEW GAME: a new duelist code, and the name entry in case it drew the
      * same one again. */
     if (code != memory.owner || ((gMain_bActiveModeState & MODE_MASK) == MODE_NAME_ENTRY && memory.count))
@@ -347,17 +464,20 @@ static void reset(void)
 {
     Memory_Reloaded();
     seen_step = 0;
+    plan.age = 1000; /* ask again */
 }
 
 int MemoriesModInit(const MemoriesModHost *from, MemoriesMod *mod)
 {
     static const CardNames names = {Cards_Identity, find_card};
-    if (from->api < 4) return 0;
+    if (from->api < NEEDS_API) return 0;
     host = from;
-    mod->api = 4;
+    mod->api = NEEDS_API;
     mod->frame = frame;
     mod->applied = applied;
     mod->reset = reset;
+    mod->overlay = overlay;
+    mod->overlay_signature = overlay_signature;
     Memory_Init(&names);
     know_slots();
     return host->register_state(host, &memory, sizeof(memory), MEMORY_VERSION) &&

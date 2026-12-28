@@ -1,11 +1,27 @@
 {
     "id": "fusion-memory",
     "name": "Fusion Memory",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "author": "Fusion Memory contributors",
-    "description": "Remembers the card combinations you have tried. Raise a combination again and a green check (it worked) or a red X (it did not) shows on the card, opposite its number. Kept per save; follows whatever fusion mods are on.",
-    "min_api": 4,
+    "description": "Remembers the card combinations you have tried. Raise a combination again, or play onto a card on the field, and a green check (it worked) or a red X (it did not) shows on the card. Kept per save; follows whatever fusion mods are on.",
+    "min_api": 30,
     "library": "fusion-memory",
     "enabled": true,
-    "replay_data": false
+    "replay_data": false,
+    "settings": [
+        {
+            "key": "show_hints",
+            "label": "Hint before raising a card",
+            "type": "bool",
+            "default": 0,
+            "description": "With a card raised, the other cards in your hand that you have already tried with it show a dimmer check or X."
+        },
+        {
+            "key": "show_result",
+            "label": "Show the result's name",
+            "type": "bool",
+            "default": 0,
+            "description": "Names the card a combination makes, once you have made it yourself."
+        }
+    ]
 }

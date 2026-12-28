@@ -15,13 +15,25 @@ number:
 - A mark is about one step: the second card's says what putting it on the
   first gave, the third card's what putting it on that result gave, and so on.
   After a step you have not tried, the later cards show nothing.
-- Order counts. 1 then 2 and 2 then 1 are remembered separately.
+- Order does not matter: once you know 1 then 2, you know 2 then 1.
+- Playing onto a card already on the field is marked too. While you choose the
+  zone, a card there goes first: the mark on it is for your first card, and the
+  marks on your other raised cards change to what they do from there.
 - Once a combination has worked, it stays a check.
 - An equip card that applies is a check; one that does not is an X.
 - Only your own plays against the CPU are remembered.
 - The memory belongs to a save. It is written when you save the game, so
   quitting without saving loses what you learned since. A new game starts with
   nothing.
+
+## Settings
+
+Both are off until you turn them on, in the Mods menu:
+
+- **Hint before raising a card**: with a card raised, the other cards in your
+  hand that you have already tried with it show a dimmer check or X.
+- **Show the result's name**: names the card a combination makes, once you have
+  made it yourself.
 
 ## Other mods
 
@@ -50,6 +62,9 @@ With the SDK that comes with the game:
 
     sdk\build-mod.bat path\to\mod\fusion-memory
 
+The objects here had their debug information removed afterwards (the SDK's
+`objcopy --strip-debug`), as it holds the folders they were built in.
+
 `memory.c` holds the records and their file; `fusion_memory.c` reads the duel,
 draws the marks and follows the saves.
 
@@ -61,7 +76,7 @@ read the marks off its pictures. They need Python 3 and your own disc image.
     set YFM_RELEASE=<folder with memories-pc.exe>
     set YFM_DISC=<your YUGIOH.bin>
     sdk\build-mod.bat tests\code-fusions --target i386
-    python tests\test_live.py [basics saves states fusion_mods code_mod refused]
+    python tests\test_live.py [basics field hints saves states fusion_mods code_mod refused]
 
 `YFM_SDK` names an SDK elsewhere, `YFM_TEST_OUT` where the pictures go, and
 `YFM_REFUSED` an unpacked copy of FM: ReFused for the `refused` test.

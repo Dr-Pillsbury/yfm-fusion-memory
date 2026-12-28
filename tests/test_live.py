@@ -12,7 +12,7 @@ import os
 import shutil
 import sys
 
-from harness import OUT, RELEASE, REPO, Game, duel, expect, launch, lower_all, marks, mods_folder, raise_cards
+from harness import OUT, RELEASE, REPO, Game, duel, expect, launch, lower_all, marks, mods_folder, raise_cards, zone_marks
 from png import read_png
 from yfm_control import MODE
 
@@ -45,7 +45,7 @@ def basics() -> None:
     lower_all(game, [0, 1, 2])
     expect("lowered: gone", marks(game, "2-lowered"), ["", "", "", "", ""])
     raise_cards(game, [1, 0])
-    expect("the other order was never tried", marks(game, "2-reversed"), ["", "", "", "", ""])
+    expect("the other order counts too", marks(game, "2-reversed"), ["check", "", "", "", ""])
     lower_all(game, [1, 0])
     game.fuse([1, 3], face_up=True)     # nothing comes of it
 
@@ -303,7 +303,92 @@ def refused() -> None:
     game.quit()
 
 
-TESTS = {test.__name__: test for test in (basics, saves, states, fusion_mods, code_mod, refused)}
+def onto_field(game: Game) -> None:
+    """The player's second turn: card 2 on the field, 8 1 4 310 first in the hand."""
+    duel(game, HAND_FIELD)
+    game.play_card(0, face_up=True)
+    for _ in range(6):
+        if game.turn():
+            break
+        game.press("start", hold=4, after=60)
+    game.wait_turn(("hand",))
+    game.step(120)
+    assert game.field()[2][0] == 2 and [card["id"] for card in game.duel()[0]["hand"]][:4] == HAND_FIELD[1:]
+
+
+def choose_zone(game: Game, slots: list[int]) -> None:
+    """Over the card in the first zone, with these cards of the hand; the game starts on the free zone after it."""
+    if len(slots) > 1:
+        raise_cards(game, slots)
+        game.press("cross", hold=4, after=60)
+    else:
+        game._hand_to(slots[0])
+        game.press("cross", hold=4, after=60)
+        game.press("right", hold=4, after=30)
+        game.press("cross", hold=4, after=90)
+
+
+HAND_FIELD = [2, 8, 1, 4, 310]
+
+
+def field() -> None:
+    """Cards put onto one already on the field, which goes first."""
+    game = launch("field", mods_folder("field"))
+    onto_field(game)
+    choose_zone(game, [0])
+    game.press("left", hold=4, after=30)
+    expect("onto the field, never tried", zone_marks(game, "1-untried"), [""] * 6)
+    game.press("cross", hold=4, after=60)
+    game._settle()
+    expect("the fusion on the field", game.field()[2][0], FUSED)
+
+    onto_field(game)
+    choose_zone(game, [0])
+    expect("an empty zone: no mark", zone_marks(game, "2-empty"), [""] * 6)
+    game.press("left", hold=4, after=30)
+    expect("over the card it worked on", zone_marks(game, "2-known"), ["check"] + [""] * 5)
+    game.press("circle", hold=4, after=120)
+    game.press("circle", hold=4, after=120)
+    choose_zone(game, [0, 1])
+    game.press("left", hold=4, after=30)
+    expect("raised cards: up to the step not tried", zone_marks(game, "2-chain"), ["check"] + [""] * 5)
+    game.press("cross", hold=4, after=60)
+    game._settle()
+
+    onto_field(game)
+    raise_cards(game, [0, 1])
+    expect("in the hand alone: not tried", marks(game, "3-hand"), [""] * 5)
+    lower_all(game, [0, 1])
+    choose_zone(game, [0, 1])
+    game.press("left", hold=4, after=30)
+    expect("the field card first, then each raised one", zone_marks(game, "3-chain"), ["check", "", "cross", "", "", ""])
+    game.press("right", hold=4, after=30)
+    expect("off it again", zone_marks(game, "3-off"), [""] * 6)
+
+    duel(game, HAND)
+    raise_cards(game, [0, 1])
+    expect("learned on the field, known in the hand", marks(game, "4-hand"), ["", "check", "", "", ""])
+    game.quit()
+
+
+def hints() -> None:
+    """The settings that are off unless asked for."""
+    for name, settings in (("hints-off", {}), ("hints", {"mod.fusion-memory.show_hints": 1})):
+        game = launch(name, mods_folder(name), settings)
+        duel(game, HAND)
+        game.fuse([0, 1], face_up=True)
+        duel(game, HAND)
+        game.fuse([1, 3], face_up=True)
+        duel(game, HAND)
+        expect(f"{name}: nothing raised", marks(game, "1-none"), [""] * 5)
+        raise_cards(game, [1])
+        expect(f"{name}: one raised", marks(game, "2-one"),
+               ["dim check", "", "", "dim cross", ""] if settings else [""] * 5)
+        raise_cards(game, [0])
+        expect(f"{name}: then the other", marks(game, "3-two"), ["check", "", "", "", ""])
+        game.quit()
+
+TESTS = {test.__name__: test for test in (basics, field, hints, saves, states, fusion_mods, code_mod, refused)}
 if __name__ == "__main__":
     for chosen in sys.argv[1:] or TESTS:
         print(f"-- {chosen}", flush=True)
